@@ -2,6 +2,7 @@ const express = require('express');
 const http = require('http');
 const WebSocket = require('ws');
 const path = require('path');
+const fs = require('fs');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 
@@ -10,6 +11,17 @@ const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Localização dinâmica do executável de áudio nativo (Raiz ou Pasta bin)
+function getAudioExePath() {
+  const pathInBin = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+  if (fs.existsSync(pathInBin)) return pathInBin;
+  
+  const pathInRoot = path.join(__dirname, 'AppAudioCapture.exe');
+  if (fs.existsSync(pathInRoot)) return pathInRoot;
+  
+  return pathInBin;
+}
 
 // Estado da Sala
 const room = {
@@ -49,9 +61,15 @@ function stopAudioCapture() {
   }
 }
 
-// Endpoint para listar os programas com áudio rodando no Windows
+// Rota HTTP para listar programas ativos no Windows
 app.get('/api/apps', (req, res) => {
-  const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+  const exePath = getAudioExePath();
+
+  if (!fs.existsSync(exePath)) {
+    console.error('AppAudioCapture.exe não encontrado em:', exePath);
+    return res.json([]);
+  }
+
   const proc = spawn(exePath, ['--list']);
   let output = '';
 
@@ -157,14 +175,14 @@ function detachClient(ws) {
 }
 
 wss.on('connection', (ws, req) => {
-  // Transmissão PCM local para o worklet
+  // Transmissão PCM local para o AudioContext
   if (req.url === '/ws-audio') {
     ws.on('message', (message) => {
       try {
         const data = JSON.parse(message);
         if (data.type === 'start-audio' && data.processName) {
           stopAudioCapture();
-          const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+          const exePath = getAudioExePath();
           audioCaptureProcess = spawn(exePath, ['--capture', data.processName]);
 
           audioCaptureProcess.stdout.on('data', (pcmChunk) => {
@@ -212,7 +230,7 @@ wss.on('connection', (ws, req) => {
             oldHost.close(1000, 'Host replaced');
           }
 
-          // Expurgar conexões inativas antes de iniciar Host
+          // Expurgar conexões inativas antes de iniciar o Host
           for (const [vId, viewer] of room.viewers.entries()) {
             if (!viewer.socket || viewer.socket.readyState !== WebSocket.OPEN) {
               room.viewers.delete(vId);
@@ -375,7 +393,7 @@ wss.on('connection', (ws, req) => {
         case 'keep-alive-app': {
           if (ws.clientMeta?.role === 'host' && msg.processName) {
             stopWindowKeepAlive();
-            const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+            const exePath = getAudioExePath();
             keepAliveProcess = spawn(exePath, ['--keep-alive', msg.processName]);
           }
           break;
