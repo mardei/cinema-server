@@ -1,5 +1,5 @@
 {
-  "name": "stream-amigos-host",
+  "name": "cinema-dos-primos-host",
   "version": "1.0.0",
   "description": "Aplicativo para compartilhar tela e audio com amigos em 1080p",
   "main": "main.js",
@@ -12,9 +12,10 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.streamamigos.host",
-    "productName": "StreamAmigos",
+    "appId": "com.cinemadosprimos.host",
+    "productName": "Cinema Dos Primos",
     "win": {
+      "icon": "assets/logo-primos.jpg",
       "target": [
         "nsis"
       ]
@@ -24,7 +25,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "StreamAmigos"
+      "shortcutName": "Cinema Dos Primos"
     }
   },
   "dependencies": {
