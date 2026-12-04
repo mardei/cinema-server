@@ -19,23 +19,65 @@ const room = {
   hostName: null,
   hostSocket: null,
   isSharing: false,
-  viewers: new Map(), // key: viewerId, value: { id, name, joinedAt, socket }
+  viewers: new Map(),
   accessHistory: [],
 };
 
-// Processo de áudio isolado nativo
+// Processos de áudio nativo
 let audioCaptureProcess = null;
+let keepAliveProcess = null;
 
 function stopWindowKeepAlive() {
+  if (keepAliveProcess) {
+    try {
+      keepAliveProcess.kill();
+    } catch (e) {
+      console.error('Erro ao encerrar AppAudioCapture keep-alive:', e);
+    }
+    keepAliveProcess = null;
+  }
+}
+
+function stopAudioCapture() {
   if (audioCaptureProcess) {
     try {
       audioCaptureProcess.kill();
     } catch (e) {
-      console.error('Erro ao encerrar AppAudioCapture:', e);
+      console.error('Erro ao encerrar AppAudioCapture audio:', e);
     }
     audioCaptureProcess = null;
   }
 }
+
+// Endpoint para listar os programas com áudio rodando no Windows
+app.get('/api/apps', (req, res) => {
+  const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+  const proc = spawn(exePath, ['--list']);
+  let output = '';
+
+  proc.stdout.on('data', (data) => {
+    output += data.toString();
+  });
+
+  proc.on('close', () => {
+    try {
+      const parsed = JSON.parse(output);
+      res.json(parsed);
+    } catch (e) {
+      const lines = output.split('\n').map((l) => l.trim()).filter(Boolean);
+      const apps = lines.map((line) => {
+        const parts = line.split(':');
+        return { pid: parts[0]?.trim() || '', name: parts[1]?.trim() || line };
+      });
+      res.json(apps);
+    }
+  });
+
+  proc.on('error', (err) => {
+    console.error('Erro ao listar aplicativos de áudio:', err);
+    res.json([]);
+  });
+});
 
 function sendJson(ws, data) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -85,6 +127,7 @@ function detachClient(ws) {
       room.hostId = null;
       room.isSharing = false;
       stopWindowKeepAlive();
+      stopAudioCapture();
       broadcastToViewers({
         type: 'stream-status',
         hostOnline: false,
@@ -113,7 +156,34 @@ function detachClient(ws) {
   ws.clientMeta = null;
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // Transmissão PCM local para o worklet
+  if (req.url === '/ws-audio') {
+    ws.on('message', (message) => {
+      try {
+        const data = JSON.parse(message);
+        if (data.type === 'start-audio' && data.processName) {
+          stopAudioCapture();
+          const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
+          audioCaptureProcess = spawn(exePath, ['--capture', data.processName]);
+
+          audioCaptureProcess.stdout.on('data', (pcmChunk) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(pcmChunk);
+            }
+          });
+        } else if (data.type === 'stop-audio') {
+          stopAudioCapture();
+        }
+      } catch (e) {}
+    });
+
+    ws.on('close', () => {
+      stopAudioCapture();
+    });
+    return;
+  }
+
   ws.isAlive = true;
 
   ws.on('pong', () => {
@@ -131,6 +201,7 @@ wss.on('connection', (ws) => {
 
           if (room.hostSocket && room.hostSocket !== ws) {
             stopWindowKeepAlive();
+            stopAudioCapture();
             const oldHost = room.hostSocket;
             oldHost.clientMeta = null;
             sendJson(oldHost, {
@@ -141,7 +212,7 @@ wss.on('connection', (ws) => {
             oldHost.close(1000, 'Host replaced');
           }
 
-          // Expurgar conexões mortas ou inativas da lista de espectadores
+          // Expurgar conexões inativas antes de iniciar Host
           for (const [vId, viewer] of room.viewers.entries()) {
             if (!viewer.socket || viewer.socket.readyState !== WebSocket.OPEN) {
               room.viewers.delete(vId);
@@ -187,7 +258,6 @@ wss.on('connection', (ws) => {
         case 'join-room': {
           detachClient(ws);
 
-          // Expurgar qualquer espectador inativo da memória antes de adicionar o novo
           for (const [vId, viewer] of room.viewers.entries()) {
             if (!viewer.socket || viewer.socket.readyState !== WebSocket.OPEN) {
               room.viewers.delete(vId);
@@ -247,6 +317,7 @@ wss.on('connection', (ws) => {
           if (ws.clientMeta?.role === 'host') {
             room.isSharing = false;
             stopWindowKeepAlive();
+            stopAudioCapture();
             broadcastToViewers({
               type: 'stream-status',
               hostOnline: true,
@@ -305,7 +376,7 @@ wss.on('connection', (ws) => {
           if (ws.clientMeta?.role === 'host' && msg.processName) {
             stopWindowKeepAlive();
             const exePath = path.join(__dirname, 'bin', 'AppAudioCapture.exe');
-            audioCaptureProcess = spawn(exePath, ['--keep-alive', msg.processName]);
+            keepAliveProcess = spawn(exePath, ['--keep-alive', msg.processName]);
           }
           break;
         }
@@ -314,7 +385,7 @@ wss.on('connection', (ws) => {
           break;
       }
     } catch (err) {
-      console.error('Erro ao processar mensagem do WebSocket:', err);
+      console.error('Erro no WebSocket:', err);
     }
   });
 
@@ -327,7 +398,6 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Limpeza automática de conexões fantasma/zumbis a cada 10 segundos
 const heartbeatInterval = setInterval(() => {
   for (const client of wss.clients) {
     if (client.readyState !== WebSocket.OPEN || !client.isAlive) {
