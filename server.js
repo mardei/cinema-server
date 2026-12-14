@@ -176,7 +176,13 @@ function createServerApp() {
   });
 
   server.on('upgrade', (request, socket, head) => {
-    const reqUrl = new URL(request.url, 'http://localhost');
+    let reqUrl;
+    try {
+      reqUrl = new URL(request.url, 'http://localhost');
+    } catch {
+      socket.destroy();
+      return;
+    }
 
     if (reqUrl.pathname === '/ws') {
       wss.handleUpgrade(request, socket, head, (ws) => {
@@ -583,6 +589,10 @@ function createServerApp() {
     });
 
     ws.on('close', () => {
+      detachClient(ws);
+    });
+
+    ws.on('error', () => {
       detachClient(ws);
     });
   });
